@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -132,6 +133,10 @@ def describe(c: dict) -> str:
     return f"{c.get('role', '')} '{name}'".strip()
 
 
+def _usable(c: dict) -> bool:
+    return c.get("enabled") is not False and c.get("w", 0) > 0 and c.get("h", 0) > 0
+
+
 def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
     cw = set(words(candidate_text(c)))
     if not target_words:
@@ -148,13 +153,36 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
         s *= 0.8
     elif role not in INTERACTIVE:
         s *= 0.6
-    if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
+    if not _usable(c):
         s = 0.0
     return min(s, 1.0)
 
 
+def _exact_control(target: str, candidates: list[dict]) -> tuple[dict, float] | None:
+    """Only a unique, actionable name can skip the decision model."""
+    match = None
+    for c in candidates:
+        role = c.get("role")
+        if role not in BUTTON_ROLES and role not in TEXT_ROLES:
+            continue
+        if not _usable(c):
+            continue
+        name = c.get("title") or c.get("label") or ""
+        if isinstance(name, str) and unicodedata.normalize("NFC", name.strip()) == target:
+            if match is not None:
+                return None
+            match = c
+    return (match, 1.0) if match is not None else None
+
+
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
+    # The English tokenizer drops non-ASCII letters. Scoring only the remaining
+    # "PDF" could silently turn 导出 PDF (export) into 导入 PDF (import).
+    if not target.isascii():
+        name = unicodedata.normalize("NFC", target.strip())
+        if any(not ch.isascii() and ch.isalnum() for ch in name):
+            return _exact_control(name, candidates) if threshold <= 1.0 else None
     toks = words(target)
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
     roles: set[str] | None = None
@@ -289,7 +317,7 @@ class Resolver:
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
         from ..decide.base import Question
 
-        usable = [c for c in cands if c.get("w", 0) > 0 and c.get("h", 0) > 0][: self.max_choices]
+        usable = [c for c in cands if _usable(c)][: self.max_choices]
         if not usable:
             return None
         # Reading order, numbered, so "second" and "below X" are answerable.

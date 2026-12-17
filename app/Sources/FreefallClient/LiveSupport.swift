@@ -47,7 +47,16 @@ public enum AXSearch {
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
         let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
-        return (name, found.map(\.1))
+        // Match the pushed table's convention: only a disabled control needs a flag.
+        // Read it here, not in collect(), which is also used by the table's own snapshot.
+        let elements = found.map { node, info in
+            var result = info
+            if (AXNode.pressRoles.contains(info.role) || AXNode.textRoles.contains(info.role)) && !node.enabled {
+                result.enabled = false
+            }
+            return result
+        }
+        return (name, elements)
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
